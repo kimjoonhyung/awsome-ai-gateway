@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# LLM Gateway 연결 (macOS / Linux / WSL) — 이 파일은 게이트웨이가 자동으로 만들어 내려준다.
+#
+#   터미널에서:  curl -fsSL __ADMIN_API_URL__/install.sh | bash
+#
+# 관리자 권한(sudo)은 필요 없다.
+# 하는 일: uv · Claude Code 확인/설치 → gateway-cli 설치 → 브라우저 로그인 1회 → Claude Code 사용자 설정
+# 되돌리기: gateway-cli disable
+set -uo pipefail
+
+GATEWAY_URL="__GATEWAY_URL__"
+ADMIN_API_URL="__ADMIN_API_URL__"
+ISSUER="__OIDC_ISSUER_URL__"
+CLIENT_ID="__OIDC_CLIENT_ID__"
+WHEEL_URL="__WHEEL_URL__"
+MODEL="__MODEL__"
+OPUS_MODEL="__OPUS_MODEL__"
+SONNET_MODEL="__SONNET_MODEL__"
+HAIKU_MODEL="__HAIKU_MODEL__"
+PICKER="__AVAILABLE_MODELS__"
+
+step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+ok()   { printf '    \033[32m%s\033[0m\n' "$*"; }
+warn() { printf '    \033[33m%s\033[0m\n' "$*"; }
+fail() { printf '\n\033[31m[실패] %s\033[0m\n' "$*" >&2; exit 1; }
+
+export PATH="$HOME/.local/bin:$PATH"
+echo "LLM Gateway 연결 — $GATEWAY_URL"
+
+step "1/5 uv 확인"
+if ! command -v uv >/dev/null 2>&1; then
+  warn "uv 가 없어 설치합니다"
+  curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1
+fi
+command -v uv >/dev/null 2>&1 || fail "uv 설치 실패. https://docs.astral.sh/uv/ 를 보고 직접 설치한 뒤 다시 실행하세요."
+ok "uv OK"
+
+step "2/5 Claude Code 확인"
+if ! command -v claude >/dev/null 2>&1; then
+  warn "Claude Code 가 없어 설치합니다"
+  curl -fsSL https://claude.ai/install.sh | bash >/dev/null 2>&1
+fi
+if command -v claude >/dev/null 2>&1; then ok "Claude Code OK"; else warn "Claude Code 를 찾지 못했습니다(나중에 설치해도 됩니다). 계속 진행합니다."; fi
+
+step "3/5 gateway-cli 설치"
+uv tool install --force --refresh-package gateway-cli "gateway-cli @ $WHEEL_URL" >/dev/null 2>&1 \
+  || fail "gateway-cli 설치 실패. 직접 실행해 오류를 확인하세요: uv tool install --force \"gateway-cli @ $WHEEL_URL\""
+uv tool update-shell >/dev/null 2>&1 || true
+HELPER="$(command -v api-key-helper)" || fail "api-key-helper 를 찾을 수 없습니다"
+ok "gateway-cli OK"
+
+mkdir -p "$HOME/.gateway-cli"
+cat > "$HOME/.gateway-cli/gateway.env" <<EOF
+OIDC_ISSUER_URL=$ISSUER
+OIDC_CLIENT_ID=$CLIENT_ID
+ADMIN_API_URL=$ADMIN_API_URL
+GATEWAY_CLI_GATEWAY_URL=$ADMIN_API_URL
+EOF
+chmod 600 "$HOME/.gateway-cli/gateway.env"
+
+step "4/5 회사 계정 로그인 — 브라우저가 열립니다"
+echo "    (브라우저가 없는 서버라면: ssh -L 8090:localhost:8090 으로 접속한 뒤 출력된 URL 을 내 PC 에서 여세요)"
+gateway-cli login --issuer-url "$ISSUER" --client-id "$CLIENT_ID" </dev/tty || fail "로그인 실패"
+api-key-helper >/dev/null 2>&1 || fail "키 발급 실패. 팀 그룹(Claude_<팀>)이 있는 계정인지 관리자에게 확인하세요."
+ok "로그인 + 키 발급 OK (게이트웨이에 사용자 등록됨)"
+
+step "5/5 Claude Code 연결 (~/.claude/settings.json)"
+gateway-cli setup --scope user --gateway-url "$GATEWAY_URL" --admin-api-url "$ADMIN_API_URL" \
+  --issuer-url "$ISSUER" --client-id "$CLIENT_ID" --api-key-helper "$HELPER" \
+  --model "$MODEL" --opus-model "$OPUS_MODEL" --sonnet-model "$SONNET_MODEL" --haiku-model "$HAIKU_MODEL" --available-models "$PICKER" \
+  || fail "Claude Code 설정 실패"
+
+if [ "$(uname -s)" = "Darwin" ] && [ -d "/Applications/Claude.app" ]; then
+  warn "Cowork(Claude Desktop) 자동 연결은 현재 Windows 만 지원합니다."
+fi
+
+printf '\n\033[32m완료! 새 터미널을 열고 claude 를 실행하세요.\033[0m\n'
+echo "되돌리기: gateway-cli disable"

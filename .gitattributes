@@ -1,0 +1,19 @@
+# 줄바꿈 고정 — Windows 에서 clone 해도 셸 스크립트·컨테이너 파일이 CRLF 로 바뀌지 않게 한다.
+# (CRLF 가 들어간 .sh 는 Linux 컨테이너에서 "/bin/sh^M: bad interpreter" 로 실패한다.
+#  build_images.py 는 작업 폴더의 파일을 그대로 묶어 CodeBuild 로 보내므로 이 설정이 필요하다.)
+* text=auto eol=lf
+
+# Windows 전용 스크립트만 CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.iss text eol=crlf
+
+# 바이너리
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff2 binary
+*.mp4 binary
+*.zip binary
+*.whl binary

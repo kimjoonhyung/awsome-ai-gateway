@@ -1,0 +1,90 @@
+# LLM Gateway 연결 해제 (Windows) — 설치 이전 상태로 되돌린다.
+#
+#   PowerShell 에서:  irm __ADMIN_API_URL__/uninstall.ps1 | iex
+#
+# 한 줄 설치(install.ps1)와 예전 방식(zip 꾸러미 · Cowork 설치 파일)으로 설치한 것을 모두 찾아 지운다.
+# 관리자 권한이 필요한 항목(PC 전체 설정, Cowork 정책 레지스트리)이 있으면 확인 창이 한 번 뜬다.
+# uv 와 Claude Code 자체는 지우지 않는다(다른 용도로 쓸 수 있어서).
+& {
+  $ErrorActionPreference = "Continue"
+  $ProgressPreference = "SilentlyContinue"
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+  function Step($m) { Write-Host ""; Write-Host "==> $m" -ForegroundColor Cyan }
+  function Ok($m)   { Write-Host "    $m" -ForegroundColor Green }
+  function Info($m) { Write-Host "    $m" -ForegroundColor DarkGray }
+  function Warn($m) { Write-Host "    $m" -ForegroundColor Yellow }
+
+  $bin = Join-Path $env:USERPROFILE ".local\bin"
+  if (($env:Path -split ";") -notcontains $bin) { $env:Path = "$bin;$env:Path" }
+  $cowork = "C:\Gateway-CLI-Cowork"
+  $managedFile = Join-Path $env:ProgramFiles "ClaudeCode\managed-settings.d\50-gateway.json"
+  $ourValues = "inferenceProvider", "inferenceGatewayBaseUrl", "inferenceGatewayAuthScheme",
+               "inferenceCredentialKind", "inferenceCredentialHelper", "inferenceModels"
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $policyKeys = @("Registry::HKEY_USERS\$sid\SOFTWARE\Policies\Claude", "HKLM:\SOFTWARE\Policies\Claude")
+
+  Write-Host "LLM Gateway 연결 해제" -ForegroundColor White
+
+  # 1) 예전 Cowork 설치 파일의 사용자 설정(인증서·토큰 등) 원복 — 관리자 권한 불필요
+  Step "1/4 예전 Cowork 도구"
+  if (Test-Path "$cowork\gateway-cli-cowork.exe") {
+    & "$cowork\gateway-cli-cowork.exe" clear -y 2>&1 | Out-Null
+    Ok "gateway-cli-cowork clear 완료"
+  } else { Info "없음" }
+
+  # 2) 관리자 권한 항목 — 한 번의 확인 창으로 처리
+  Step "2/4 PC 전체 설정 · Cowork 정책 레지스트리"
+  $admin = @()
+  if (Test-Path $managedFile) { $admin += "Remove-Item -Force '$managedFile'" }
+  foreach ($k in $policyKeys) {
+    $p = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
+    if ($p -and $p.inferenceProvider -eq "gateway") {
+      foreach ($v in $ourValues) { $admin += "Remove-ItemProperty -Path '$k' -Name '$v' -ErrorAction SilentlyContinue" }
+      # 다른 정책 값이 없으면 키도 지운다(조직이 넣은 다른 정책은 남긴다)
+      $admin += "if (-not ((Get-Item -Path '$k').Property)) { Remove-Item -Path '$k' -Force }"
+    }
+  }
+  if (Test-Path "$cowork\unins000.exe") { $admin += "Start-Process -Wait '$cowork\unins000.exe' -ArgumentList '/VERYSILENT','/NORESTART'" }
+  if ($admin.Count -gt 0) {
+    Warn "관리자 확인 창에서 '예' 를 눌러 주세요"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($admin -join "; ")))
+    try {
+      $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $enc"
+      if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode)" }
+      Ok "정리 완료 ($($admin.Count)개 작업)"
+    } catch { Warn "관리자 작업을 건너뛰었습니다($_). 다시 실행하면 재시도합니다." }
+  } else { Info "없음" }
+
+  # 3) Claude Code 사용자 설정 복원 + 로그인 정보 삭제
+  Step "3/4 Claude Code 설정 · 로그인 정보"
+  if (Get-Command gateway-cli -ErrorAction SilentlyContinue) {
+    gateway-cli disable --scope user 2>&1 | Out-Null
+    gateway-cli logout 2>&1 | Out-Null
+    Ok "Claude Code 설정을 설치 전 상태로 되돌렸습니다"
+  } else { Info "gateway-cli 없음" }
+
+  # 4) 도구와 접속 정보 파일 삭제
+  Step "4/4 gateway-cli 삭제"
+  if (Get-Command uv -ErrorAction SilentlyContinue) { uv tool uninstall gateway-cli 2>&1 | Out-Null }
+  Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE ".gateway-cli") -ErrorAction SilentlyContinue
+  Ok "완료"
+
+  # Claude Desktop 이 떠 있으면 새 설정(=게이트웨이 없음)으로 다시 시작
+  $cliPath = (Get-Command claude -ErrorAction SilentlyContinue).Source
+  $desk = Get-Process -Name "claude" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and $_.Path -ne $cliPath -and ($_.Path -like "*\WindowsApps\*" -or $_.Path -like "*\AnthropicClaude\*" -or $_.Path -like "*\Programs\Claude\*") }
+  if ($desk) {
+    $pkg = Get-AppxPackage -Name "Claude" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $exe = ($desk | Select-Object -First 1).Path
+    $desk | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    if ($pkg) { Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!Claude" -ErrorAction SilentlyContinue }
+    elseif ($exe) { Start-Process explorer.exe -ArgumentList "`"$exe`"" -ErrorAction SilentlyContinue }  # 창과 분리
+    Info "Claude Desktop 을 다시 시작했습니다"
+  }
+
+  Write-Host ""
+  Write-Host "연결 해제 완료. 열려 있는 Claude Code 는 새 창에서 다시 실행하세요." -ForegroundColor Green
+  Write-Host "(uv 와 Claude Code 는 남겨 두었습니다. 다시 연결: irm __ADMIN_API_URL__/install.ps1 | iex)" -ForegroundColor DarkGray
+}

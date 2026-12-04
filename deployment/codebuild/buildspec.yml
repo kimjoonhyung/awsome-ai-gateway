@@ -1,0 +1,40 @@
+# CodeBuild 이미지 빌드 명령.
+# deployment/scripts/build_images.py 가 start-build 할 때 아래 환경변수를 넘긴다.
+#   IMAGE_TAG — 이미지 태그 (예: 20261202-1530)
+#   SERVICES  — 빌드할 이미지 목록 (공백 구분). 이름 = 리포 루트의 디렉터리 이름,
+#               단 migration 은 ./db, admin-chat-agent 는 ./admin-chat-agent
+#   CHAT_AGENT_REPO — admin-chat-agent 이미지를 올릴 ECR 리포 이름(arm64 빌드만)
+# 프로젝트 환경변수(terraform build.tf): ECR_REGISTRY, ECR_PREFIX
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - echo "Logging in to ${ECR_REGISTRY}"
+      - aws ecr get-login-password --region "${AWS_REGION}" | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
+      - docker version
+  build:
+    commands:
+      - |
+        set -e
+        # admin-api 는 사용자 PC 설치용 gateway-cli wheel 을 이미지에 담는다(GET /install/<wheel>).
+        case " ${SERVICES} " in
+          *" admin-api "*)
+            python3 -m pip install --quiet build
+            python3 -m build --wheel --outdir admin-api/client-dist ./gateway-cli
+            ls -l admin-api/client-dist ;;
+        esac
+        for svc in ${SERVICES}; do
+          case "${svc}" in
+            migration)        ctx=./db;               repo="${ECR_PREFIX}/migration" ;;
+            admin-chat-agent) ctx=./admin-chat-agent; repo="${CHAT_AGENT_REPO}" ;;
+            *)                ctx="./${svc}";         repo="${ECR_PREFIX}/${svc}" ;;
+          esac
+          image="${ECR_REGISTRY}/${repo}:${IMAGE_TAG}"
+          echo "==> ${svc}: docker build ${ctx} -> ${image}"
+          docker build -t "${image}" "${ctx}"
+          docker push "${image}"
+        done
+  post_build:
+    commands:
+      - echo "Build finished with status ${CODEBUILD_BUILD_SUCCEEDING} (1 = success)"

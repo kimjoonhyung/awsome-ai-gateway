@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# LLM Gateway 연결 해제 (macOS / Linux / WSL) — 설치 이전 상태로 되돌린다.
+#
+#   터미널에서:  curl -fsSL __ADMIN_API_URL__/uninstall.sh | bash
+#
+# 한 줄 설치(install.sh)와 예전 방식(zip 꾸러미, PC 전체 설정)으로 설치한 것을 모두 지운다.
+# 예전 방식의 PC 전체 설정이 있으면 sudo 암호를 묻는다. uv 와 Claude Code 자체는 지우지 않는다.
+set -uo pipefail
+
+ok()   { printf '    \033[32m%s\033[0m\n' "$*"; }
+info() { printf '    \033[2m%s\033[0m\n' "$*"; }
+step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+
+export PATH="$HOME/.local/bin:$PATH"
+echo "LLM Gateway 연결 해제"
+
+step "1/3 Claude Code 설정 · 로그인 정보"
+if command -v gateway-cli >/dev/null 2>&1; then
+  gateway-cli disable --scope user >/dev/null 2>&1 || true
+  gateway-cli logout >/dev/null 2>&1 || true
+  ok "Claude Code 설정을 설치 전 상태로 되돌렸습니다"
+else
+  info "gateway-cli 없음"
+fi
+
+step "2/3 PC 전체 설정 (예전 방식)"
+found=0
+for f in "/Library/Application Support/ClaudeCode/managed-settings.d/50-gateway.json" \
+         "/etc/claude-code/managed-settings.d/50-gateway.json"; do
+  if [ -f "$f" ]; then
+    found=1
+    sudo rm -f "$f" </dev/tty && ok "삭제: $f"
+  fi
+done
+[ "$found" = 0 ] && info "없음"
+
+step "3/3 gateway-cli 삭제"
+command -v uv >/dev/null 2>&1 && uv tool uninstall gateway-cli >/dev/null 2>&1
+rm -rf "$HOME/.gateway-cli"
+ok "완료"
+
+printf '\n\033[32m연결 해제 완료. 열려 있는 Claude Code 는 새 터미널에서 다시 실행하세요.\033[0m\n'
+echo "(uv 와 Claude Code 는 남겨 두었습니다. 다시 연결: curl -fsSL __ADMIN_API_URL__/install.sh | bash)"

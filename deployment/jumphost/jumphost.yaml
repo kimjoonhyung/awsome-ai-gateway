@@ -1,0 +1,179 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  LLM Gateway 배포용 작업 서버(점프 호스트). Amazon Linux 2023 EC2 에 배포 도구(terraform, helm,
+  kubectl, jq, uv, git, python3)를 설치하고, SSM Session Manager 로만 접속한다(열린 포트 없음).
+  guides/01-prerequisites-jumphost.md
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.small, t3.medium, t3.large]
+    Description: 작업 서버 크기. t3.small(2GB)이면 충분하다.
+  SubnetId:
+    Type: String
+    Default: ""
+    Description: >-
+      (선택) 이미 있는 서브넷 ID. 인터넷으로 나갈 수 있어야 한다(퍼블릭 서브넷 또는 NAT 가 있는 프라이빗 서브넷).
+      비워 두면 이 스택이 작업 서버 전용 작은 VPC 를 만든다.
+  VpcId:
+    Type: String
+    Default: ""
+    Description: (선택) SubnetId 를 넣었다면 그 서브넷의 VPC ID 도 넣는다.
+  AdminPolicyArn:
+    Type: String
+    Default: arn:aws:iam::aws:policy/AdministratorAccess
+    Description: >-
+      작업 서버가 배포에 쓸 권한. 게이트웨이 배포는 VPC·EKS·IAM·RDS 등을 만들기 때문에 기본은 관리자 권한이다.
+      조직 정책상 더 좁은 정책이 있다면 그 ARN 을 넣는다.
+  RepoUrl:
+    Type: String
+    Default: ""
+    Description: (선택) git 리포 주소. 넣으면 /home/ssm-user/awsome-ai-gateway 에 clone 해 둔다.
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  CreateNetwork: !Equals [!Ref SubnetId, ""]
+
+Rules:
+  VpcWithSubnet:
+    RuleCondition: !Not [!Equals [!Ref SubnetId, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref VpcId, ""]]
+        AssertDescription: SubnetId 를 넣었다면 VpcId 도 넣어야 합니다.
+
+Resources:
+  # ── 네트워크 (SubnetId 를 비웠을 때만) ─────────────────────────────────────────
+  Vpc:
+    Type: AWS::EC2::VPC
+    Condition: CreateNetwork
+    Properties:
+      CidrBlock: 10.250.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-vpc" }]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: CreateNetwork
+    Properties:
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-igw" }]
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: CreateNetwork
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref InternetGateway }
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Condition: CreateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.250.0.0/26
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-public" }]
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: CreateNetwork
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-rt" }]
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreateNetwork
+    DependsOn: GatewayAttachment
+    Properties: { RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref InternetGateway }
+  SubnetRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateNetwork
+    Properties: { SubnetId: !Ref PublicSubnet, RouteTableId: !Ref RouteTable }
+
+  # ── 보안 그룹: 들어오는 규칙 없음 (Session Manager 는 인바운드 포트가 필요 없다) ──
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: LLM Gateway jump host - no inbound, SSM only
+      VpcId: !If [CreateNetwork, !Ref Vpc, !Ref VpcId]
+      SecurityGroupEgress:
+        - { IpProtocol: "-1", CidrIp: 0.0.0.0/0, Description: "outbound for SSM, AWS APIs, package downloads" }
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-sg" }]
+
+  # ── 권한 ────────────────────────────────────────────────────────────────────
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - !Ref AdminPolicyArn
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref Role] }
+
+  # ── 작업 서버 ───────────────────────────────────────────────────────────────
+  Instance:
+    Type: AWS::EC2::Instance
+    DependsOn: [Role]
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !If [CreateNetwork, !Ref PublicSubnet, !Ref SubnetId]
+      SecurityGroupIds: [!Ref SecurityGroup]
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2 }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 30, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}" }]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # 배포 도구 설치. 진행 로그: /var/log/llm-gateway-jumphost.log
+          exec > >(tee -a /var/log/llm-gateway-jumphost.log) 2>&1
+          set -euxo pipefail
+          dnf install -y git jq unzip tar gzip openssl python3 python3-pip tmux
+          # Terraform — 공식 릴리스 zip + SHA256 확인. (AL2023 에서는 HashiCorp dnf 저장소의 GPG 키 확인이 실패한다)
+          TFV=$(curl -fsSL https://checkpoint-api.hashicorp.com/v1/check/terraform | jq -r .current_version)
+          cd /tmp
+          curl -fsSLO "https://releases.hashicorp.com/terraform/${!TFV}/terraform_${!TFV}_linux_amd64.zip"
+          curl -fsSLO "https://releases.hashicorp.com/terraform/${!TFV}/terraform_${!TFV}_SHA256SUMS"
+          grep "terraform_${!TFV}_linux_amd64.zip" "terraform_${!TFV}_SHA256SUMS" | sha256sum -c -
+          unzip -o "terraform_${!TFV}_linux_amd64.zip" terraform -d /usr/local/bin
+          cd /
+          # kubectl
+          KV=$(curl -fsSL https://dl.k8s.io/release/stable.txt)
+          curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/$KV/bin/linux/amd64/kubectl"
+          chmod +x /usr/local/bin/kubectl
+          # Helm
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | HELM_INSTALL_DIR=/usr/local/bin bash
+          # uv (모든 사용자가 쓰도록 /usr/local/bin)
+          curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+          # 리전 기본값 + PATH (Session Manager 로 들어온 ssm-user 에게 적용)
+          cat > /etc/profile.d/llm-gateway.sh <<'EOF'
+          export AWS_REGION=${AWS::Region}
+          export AWS_DEFAULT_REGION=${AWS::Region}
+          export PATH=/usr/local/bin:$PATH
+          EOF
+          # ssm-user 는 첫 접속 때 만들어진다 — 미리 만들어 두고 리포를 받아 둔다
+          id ssm-user >/dev/null 2>&1 || useradd -m -s /bin/bash ssm-user
+          echo "ssm-user ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/ssm-agent-users
+          chmod 440 /etc/sudoers.d/ssm-agent-users
+          if [ -n "${RepoUrl}" ]; then
+            sudo -u ssm-user git clone "${RepoUrl}" /home/ssm-user/awsome-ai-gateway || true
+          fi
+          echo "READY $(date -Is)" > /var/local/llm-gateway-jumphost.ready
+
+Outputs:
+  InstanceId:
+    Description: Session Manager 로 접속할 인스턴스
+    Value: !Ref Instance
+  RoleArn:
+    Description: terraform.tfvars 의 eks_access_entries 에 넣을 ARN
+    Value: !GetAtt Role.Arn
+  ConnectUrl:
+    Description: 브라우저로 바로 접속 (Session Manager)
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/systems-manager/session-manager/${Instance}?region=${AWS::Region}"

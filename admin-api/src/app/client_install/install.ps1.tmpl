@@ -1,0 +1,155 @@
+# LLM Gateway 연결 (Windows) — 이 파일은 게이트웨이가 자동으로 만들어 내려준다.
+#
+#   PowerShell 에서:  irm __ADMIN_API_URL__/install.ps1 | iex
+#
+# 관리자 권한은 필요 없다(Cowork 설정 단계에서만 확인 창이 한 번 뜬다).
+# 하는 일: uv · Claude Code 확인/설치 → gateway-cli 설치 → 브라우저 로그인 1회 →
+#          Claude Code 사용자 설정 → Cowork 설정 (Claude Desktop 이 없으면 설치할지 묻는다)
+# 이미 설치된 프로그램(Claude Code, Claude Desktop)은 버전과 상관없이 건드리지 않는다.
+# 되돌리기: irm __ADMIN_API_URL__/uninstall.ps1 | iex
+& {
+  # Windows PowerShell 5.1 은 외부 프로그램의 stderr 안내도 오류로 본다 → 결과는 $LASTEXITCODE 로만 판단
+  $ErrorActionPreference = "Continue"
+  $ProgressPreference = "SilentlyContinue"
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+  $GatewayUrl   = "__GATEWAY_URL__"
+  $AdminApiUrl  = "__ADMIN_API_URL__"
+  $Issuer       = "__OIDC_ISSUER_URL__"
+  $ClientId     = "__OIDC_CLIENT_ID__"
+  $WheelUrl     = "__WHEEL_URL__"
+  $Model        = "__MODEL__"
+  $OpusModel    = "__OPUS_MODEL__"
+  $SonnetModel  = "__SONNET_MODEL__"
+  $HaikuModel   = "__HAIKU_MODEL__"
+  $Picker       = "__AVAILABLE_MODELS__"
+  $CoworkModels = '__COWORK_MODELS_JSON__'
+
+  function Step($m) { Write-Host ""; Write-Host "==> $m" -ForegroundColor Cyan }
+  function Ok($m)   { Write-Host "    $m" -ForegroundColor Green }
+  function Warn($m) { Write-Host "    $m" -ForegroundColor Yellow }
+  function Info($m) { Write-Host "    $m" -ForegroundColor DarkGray }
+  function Bad($m)  { Write-Host ""; Write-Host "[실패] $m" -ForegroundColor Red }
+
+  $bin = Join-Path $env:USERPROFILE ".local\bin"
+  if (($env:Path -split ";") -notcontains $bin) { $env:Path = "$bin;$env:Path" }
+
+  Write-Host "LLM Gateway 연결 — $GatewayUrl" -ForegroundColor White
+
+  # 1) uv
+  Step "1/6 uv 확인"
+  if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+    Warn "uv 가 없어 설치합니다"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex" 2>&1 | Out-Null
+  }
+  if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { Bad "uv 설치 실패. https://docs.astral.sh/uv/ 를 보고 직접 설치한 뒤 다시 실행하세요."; return }
+  Ok "uv OK"
+
+  # 2) Claude Code
+  Step "2/6 Claude Code 확인"
+  if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
+    Warn "Claude Code 가 없어 설치합니다"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://claude.ai/install.ps1 | iex" 2>&1 | Out-Null
+  }
+  if (Get-Command claude -ErrorAction SilentlyContinue) { Ok "Claude Code OK" } else { Warn "Claude Code 를 찾지 못했습니다(나중에 설치해도 됩니다). 계속 진행합니다." }
+
+  # 3) gateway-cli
+  Step "3/6 gateway-cli 설치"
+  uv tool install --force --refresh-package gateway-cli "gateway-cli @ $WheelUrl" 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 0) { Bad "gateway-cli 설치 실패. 다음을 직접 실행해 오류를 확인하세요: uv tool install --force `"gateway-cli @ $WheelUrl`""; return }
+  uv tool update-shell 2>&1 | Out-Null
+  $helper = (Get-Command api-key-helper -ErrorAction SilentlyContinue).Source
+  if (-not $helper) { Bad "api-key-helper 를 찾을 수 없습니다 ($bin)"; return }
+  Ok "gateway-cli OK"
+
+  # 접속 정보 — Claude Code·Cowork 가 같이 쓰는 파일(helper 가 빈 환경에서 실행돼도 읽는다)
+  $cfgDir = Join-Path $env:USERPROFILE ".gateway-cli"
+  New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+  @(
+    "OIDC_ISSUER_URL=$Issuer",
+    "OIDC_CLIENT_ID=$ClientId",
+    "ADMIN_API_URL=$AdminApiUrl",
+    "GATEWAY_CLI_GATEWAY_URL=$AdminApiUrl"
+  ) | Set-Content -Path (Join-Path $cfgDir "gateway.env") -Encoding UTF8
+
+  # 4) 로그인
+  Step "4/6 회사 계정 로그인 — 브라우저가 열립니다"
+  gateway-cli login --issuer-url $Issuer --client-id $ClientId
+  if ($LASTEXITCODE -ne 0) { Bad "로그인 실패"; return }
+  api-key-helper 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) { Bad "키 발급 실패. 팀 그룹(Claude_<팀>)이 있는 계정인지 관리자에게 확인하세요."; return }
+  Ok "로그인 + 키 발급 OK (게이트웨이에 사용자 등록됨)"
+
+  # 5) Claude Code
+  Step "5/6 Claude Code 연결 (~\.claude\settings.json)"
+  gateway-cli setup --scope user --gateway-url $GatewayUrl --admin-api-url $AdminApiUrl `
+    --issuer-url $Issuer --client-id $ClientId --api-key-helper $helper `
+    --model $Model --opus-model $OpusModel --sonnet-model $SonnetModel --haiku-model $HaikuModel --available-models $Picker
+  if ($LASTEXITCODE -ne 0) { Bad "Claude Code 설정 실패. 'gateway-cli setup --scope user ...' 를 직접 실행해 오류를 확인하세요."; return }
+  Ok "Claude Code OK"
+
+  # 6) Cowork (Claude Desktop)
+  Step "6/6 Cowork (Claude Desktop)"
+  # 설치 형태가 여럿이다: Microsoft Store/MSIX(버전 2.x), 일반 설치판(winget 의 exe, 버전 6.x — 체계가 다르다).
+  # 버전 비교는 하지 않는다. 어떤 형태든 이미 있으면 그대로 두고, 없을 때만 설치를 제안한다.
+  function Find-ClaudeDesktop {
+    $m = Get-AppxPackage -Name "Claude" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($m) { return @{ Kind = "msix"; Version = "$($m.Version)"; Launch = "shell:AppsFolder\$($m.PackageFamilyName)!Claude" } }
+    foreach ($exe in @("$env:LOCALAPPDATA\AnthropicClaude\claude.exe", "$env:LOCALAPPDATA\Programs\Claude\Claude.exe", "$env:ProgramFiles\Claude\Claude.exe")) {
+      if (Test-Path $exe) { return @{ Kind = "exe"; Version = (Get-Item $exe).VersionInfo.ProductVersion; Launch = $exe } }
+    }
+    return $null
+  }
+  $desk = Find-ClaudeDesktop
+  if (-not $desk -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+    $ans = Read-Host "    Claude Desktop(Cowork 앱)이 없습니다. 지금 설치할까요? (Y/n)"
+    if ($ans -notmatch '^[nN]') {
+      Warn "Claude Desktop 설치 중 (winget, 1~3분)"
+      winget install --id Anthropic.Claude -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
+      # 설치 프로그램이 끝난 뒤에도 앱 등록이 잠시 이어진다(실측: 바로 찾으면 실패) → 최대 1분 기다린다.
+      for ($i = 0; $i -lt 12 -and -not $desk; $i++) { Start-Sleep -Seconds 5; $desk = Find-ClaudeDesktop }
+      if ($desk) { Ok "Claude Desktop 설치 OK" } else { Warn "설치를 확인하지 못했습니다. https://claude.ai/download 에서 설치한 뒤 이 명령을 다시 실행하세요." }
+    }
+  }
+  if (-not $desk) {
+    Warn "Claude Desktop 이 없어 Cowork 연결을 건너뜁니다. 설치한 뒤 이 명령을 다시 실행하면 연결됩니다."
+  } else {
+    Info "Claude Desktop 발견 ($($desk.Kind), 버전 $($desk.Version)) — 앱은 그대로 두고 설정만 씁니다"
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $hklmHasGateway = $null -ne (Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Claude" -Name inferenceProvider -ErrorAction SilentlyContinue)
+    # HKLM 에 이미 값이 있으면 앱은 사용자(HKCU) 값을 무시한다 → 그때는 HKLM 을 갱신한다.
+    $target = if ($hklmHasGateway) { "HKLM:\SOFTWARE\Policies\Claude" } else { "Registry::HKEY_USERS\$sid\SOFTWARE\Policies\Claude" }
+    $vals = [ordered]@{
+      inferenceProvider          = "gateway"
+      inferenceGatewayBaseUrl    = $GatewayUrl
+      inferenceGatewayAuthScheme = "bearer"
+      inferenceCredentialKind    = "helper-script"
+      inferenceCredentialHelper  = $helper
+      inferenceModels            = $CoworkModels
+    }
+    $lines = @("New-Item -Path '$target' -Force | Out-Null")
+    foreach ($k in $vals.Keys) { $lines += "Set-ItemProperty -Path '$target' -Name '$k' -Value '$($vals[$k])' -Type String" }
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($lines -join "; ")))
+    Warn "Cowork 설정을 쓰려면 관리자 확인 창에서 '예' 를 눌러 주세요 (정책 레지스트리)"
+    try {
+      $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $enc"
+      if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode)" }
+      Ok "Cowork 설정 OK ($target)"
+      # Claude Desktop 만 종료한다 — Claude Code CLI 도 이름이 claude.exe 라서 경로로 구분한다.
+      $cliPath = (Get-Command claude -ErrorAction SilentlyContinue).Source
+      Get-Process -Name "claude" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path -ne $cliPath -and ($_.Path -like "*\WindowsApps\*" -or $_.Path -eq $desk.Launch) } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Seconds 2
+      # explorer 로 띄워 이 PowerShell 창과 분리한다(일반 설치판은 앱 로그가 창에 찍힌다).
+      Start-Process explorer.exe -ArgumentList "`"$($desk.Launch)`"" -ErrorAction SilentlyContinue
+      Ok "Claude Desktop 을 다시 시작했습니다 — Cowork 탭에서 모델을 고르세요"
+    } catch {
+      Warn "Cowork 설정을 건너뜁니다(관리자 확인 거절 또는 실패: $_). 다시 실행하면 재시도합니다."
+    }
+  }
+
+  Write-Host ""
+  Write-Host "완료! 새 PowerShell 창을 열고 'claude' 를 실행하세요." -ForegroundColor Green
+  Write-Host "되돌리기: irm $AdminApiUrl/uninstall.ps1 | iex" -ForegroundColor DarkGray
+}
