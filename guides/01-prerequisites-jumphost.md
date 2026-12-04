@@ -72,9 +72,16 @@ terraform·helm 같은 도구가 인터넷에서 파일을 받지 못합니다. 
 CloudShell 은 AWS 콘솔 안에서 열리는 브라우저 터미널입니다. 내 PC 에 파일을 받을 필요가 없습니다.
 
 1. AWS 콘솔 위쪽 막대의 **CloudShell 아이콘(`>_`)** 을 누릅니다(리전이 서울인지 확인).
-2. 아래를 붙여 넣습니다. `<리포 주소>` 는 이 리포의 Raw 파일 주소로 바꾸세요.
+2. 템플릿 파일을 받습니다. 이 리포는 **비공개**라서 GitHub 토큰(1-5 의 Personal access token, Contents: Read-only)이 필요합니다.
    ```bash
-   curl -fsSLo jumphost.yaml "<리포 주소>/raw/main/deployment/jumphost/jumphost.yaml"
+   read -s -p "GitHub token: " GITHUB_TOKEN; echo        # 붙여넣고 Enter (화면에 안 보임)
+   curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github.raw" \
+     -o jumphost.yaml "https://api.github.com/repos/kimjoonhyung/awsome-ai-gateway/contents/deployment/jumphost/jumphost.yaml?ref=main"
+   head -3 jumphost.yaml                                  # AWSTemplateFormatVersion 이 보이면 정상
+   ```
+   > 리포가 **공개**라면 토큰 없이: `curl -fsSLo jumphost.yaml https://raw.githubusercontent.com/kimjoonhyung/awsome-ai-gateway/main/deployment/jumphost/jumphost.yaml`
+3. 스택을 만듭니다.
+   ```bash
    aws cloudformation create-stack --stack-name llm-gateway-jumphost \
      --template-body file://jumphost.yaml --capabilities CAPABILITY_NAMED_IAM
    aws cloudformation wait stack-create-complete --stack-name llm-gateway-jumphost
@@ -250,13 +257,24 @@ tmux attach -t deploy     # 하던 작업 화면으로 돌아간다
 
 ```bash
 cd ~
-git clone <이 리포 주소> awsome-ai-gateway
+git clone https://github.com/kimjoonhyung/awsome-ai-gateway.git
 cd awsome-ai-gateway
 ```
 
-- 비공개 리포라면 GitHub **Personal access token** 을 비밀번호 자리에 넣으세요
-  (GitHub → Settings → Developer settings → Personal access tokens, 권한: 리포 읽기).
-- 스택 파라미터 `RepoUrl` 을 넣었다면 이미 `~/awsome-ai-gateway` 에 받아져 있습니다.
+이 리포는 **비공개**라서 clone 할 때 아래처럼 묻습니다.
+
+```
+Username for 'https://github.com': <GitHub 아이디>
+Password for 'https://<GitHub 아이디>@github.com': <Personal access token 붙여넣기 — 화면에 안 보이는 게 정상>
+```
+
+- **비밀번호 자리에는 GitHub 비밀번호가 아니라 Personal access token** 을 넣습니다.
+  만드는 곳: GitHub → **Settings** → **Developer settings** → **Personal access tokens** → **Fine-grained tokens** →
+  **Generate new token** → Repository access 에서 이 리포 선택 → Permissions 의 **Contents: Read-only** → 생성 후 값 복사.
+- 토큰은 작업 서버에 저장되지 않습니다(다음 `git pull` 때 다시 묻습니다). 매번 입력이 번거로우면
+  `git config --global credential.helper 'cache --timeout=28800'` 로 8시간만 기억하게 할 수 있습니다.
+- 스택 파라미터 `RepoUrl` 은 **공개 리포일 때만** 동작합니다(비공개 리포는 서버가 인증 없이 받을 수 없음). 비공개면 비워 두고 위처럼 받으세요.
+- 리포를 고객사 GitHub 등으로 복사해 쓴다면 그 주소로 바꾸세요.
 
 ## 1-6. 이후 단계는 "Linux" 기준으로
 

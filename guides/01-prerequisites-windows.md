@@ -80,9 +80,15 @@ Git Bash 는 `/` 로 시작하는 인자를 Windows 경로로 바꿔 버립니�
 
 ```bash
 cd /d/work          # 원하는 작업 폴더 (경로에 공백·한글이 없는 곳 권장)
-git clone <이 리포 URL> awsome-ai-gateway
+git clone https://github.com/kimjoonhyung/awsome-ai-gateway.git
 cd awsome-ai-gateway
 ```
+
+> 이 리포는 **비공개**입니다. 처음 clone 할 때 GitHub 로그인을 요구합니다.
+> - Windows(Git for Windows): 브라우저 로그인 창이 뜹니다(Git Credential Manager). 접근 권한이 있는 GitHub 계정으로 로그인하세요.
+> - macOS / Linux: 사용자 이름에 GitHub 아이디, 비밀번호에 **Personal access token** 을 넣습니다
+>   (GitHub → Settings → Developer settings → Personal access tokens → Fine-grained, 이 리포 **Contents: Read-only**).
+> - 리포를 고객사 GitHub 등으로 복사해 쓴다면 그 주소로 바꾸세요.
 
 ## Bedrock 모델 확인
 
